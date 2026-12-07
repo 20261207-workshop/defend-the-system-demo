@@ -11,6 +11,8 @@ export function createHud(game, ui, actions, progress, options = {}) {
     syncKey = () => '',
     onSync = null,
     onLang = null,
+    menuContent = () => '',
+    resultContent = () => '',
   } = options;
   const dialog = $('overlay');
   let statsKey = '', bannerTimer = 0;
@@ -36,6 +38,7 @@ export function createHud(game, ui, actions, progress, options = {}) {
     const inGame = game.status === 'playing';
     openDialog('menu', `<h2 id="dialog-title">${esc(t('title'))}</h2>
       <p>${esc(t('intro'))}</p>
+      ${menuContent()}
       <div class="row">${inGame ? `<button class="primary" data-action="resume">${esc(t('resume'))}</button>` : ''}
         <button ${inGame ? '' : 'class="primary"'} data-action="start">${esc(t(inGame ? 'restart' : 'start'))}</button></div>
       <p class="muted">${esc(t('best'))}: <strong>${num(progress.best)}</strong></p>${collection()}`);
@@ -46,6 +49,7 @@ export function createHud(game, ui, actions, progress, options = {}) {
     const earned = result.cards.map(cardById).filter(Boolean);
     openDialog('result', `<h2 id="dialog-title">${esc(t('gameOver'))}</h2>
       <p class="result">${esc(t('resultSummary', resultVars(result, num)))}</p>
+      ${resultContent(result)}
       ${result.newBest ? `<p class="celebrate">${esc(t('newBest'))}</p>` : ''}
       <h3>${esc(t('earned'))}</h3>
       ${earned.length ? earned.map((card) => cardItem(card, true)).join('') : `<p class="muted">${esc(t('noneEarned'))}</p>`}

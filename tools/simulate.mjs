@@ -1,30 +1,97 @@
 import assert from 'node:assert/strict';
-import { createGame, startGame, update, unlockNextCard, finishGame, on } from '../js/state.js';
+import { DEFENSES, MISSIONS, RULES } from '../js/config.js';
 import { CARDS } from '../js/content.js';
+import {
+  approveJob, createGame, on, placeDefense, rejectJob, repairJob,
+  resolveDebt, revokeExposure, startGame, update,
+} from '../js/state.js';
 
-const RUNS = Number(process.argv[2]) || 4;
-
-function run(seed) {
-  const game = createGame({ seed });
-  let gameOverEvents = 0;
-  on(game, 'gameOver', () => { gameOverEvents++; });
-  startGame(game);
-  const rolls = [];
-  for (let i = 0; i < CARDS.length; i++) {
-    update(game, 0.25);
-    rolls.push(Math.floor(game.random() * 1000));
-    unlockNextCard(game);
-    game.score += 100;
-  }
-  finishGame(game, 'completed');
-  return { seed, status: game.status, time: Number(game.time.toFixed(4)), score: game.score, cards: game.cards.length, gameOverEvents, rolls: rolls.join(',') };
+const requestedRuns = process.argv[2] === undefined ? 4 : Number(process.argv[2]);
+if (!Number.isInteger(requestedRuns) || requestedRuns < 1 || requestedRuns > 100) {
+  throw new RangeError('simulation run count must be an integer from 1 to 100');
 }
 
-const seeds = Array.from({ length: RUNS }, (_, i) => 1000 + i * 7919);
-const results = seeds.map(run);
-console.table(results);
+const strategies = {
+  m1: ['pushProtection'],
+  m2: ['codeql', 'rulesets', 'autofix'],
+  m3: ['dependencyReview', 'rulesets', 'dependabot'],
+  m4: ['actions'],
+  m5: ['attestations', 'verification', 'oidc', 'environments'],
+  m6: ['rulesets', 'codeql', 'dependabot', 'actions', 'pushProtection'],
+};
 
-assert.deepEqual(run(seeds[0]), results[0], 'same seed must reproduce the same run');
-assert.ok(results.every((r) => r.status === 'over' && r.gameOverEvents === 1), 'every run must finish cleanly');
-assert.ok(results.every((r) => r.cards === CARDS.length), `every run must unlock all ${CARDS.length} cards`);
-console.log(`OK: deterministic across ${RUNS} seeded runs; unlocked ${CARDS.length}/${CARDS.length} cards.`);
+function run(missionId, seed, { defenses = strategies[missionId], reject = false } = {}) {
+  const game = createGame({ missionId, seed });
+  let result;
+  on(game, 'gameOver', (event) => { result = event; });
+  startGame(game);
+  for (const id of defenses) {
+    const defense = DEFENSES.find((item) => item.id === id);
+    assert.equal(placeDefense(game, id, defense.stage).ok, true, `cannot place ${id} in ${missionId}`);
+  }
+  for (let tick = 0; tick < 1500 && game.status === 'playing'; tick++) {
+    for (const job of [...game.jobs]) {
+      if (job.state !== 'held') continue;
+      const action = reject ? rejectJob(game, job.id) :
+        job.holdReason === 'holdApproval' ? approveJob(game, job.id) :
+          repairJob(game, job.id, job.issue === 'code' && defenses.includes('autofix') ? 'autofix' : 'manual');
+      assert.equal(action.ok, true);
+    }
+    for (const exposure of game.exposures) {
+      if (exposure.revealed && !exposure.revoked) assert.equal(revokeExposure(game, exposure.id).ok, true);
+    }
+    for (const debt of game.debts) {
+      if (debt.revealed && !debt.resolved && !debt.fixing) assert.equal(resolveDebt(game, debt.id).ok, true);
+    }
+    update(game, 0.1);
+  }
+  assert.ok(result, `${missionId} did not finish`);
+  return {
+    mission: missionId,
+    seed,
+    seconds: Number(game.time.toFixed(2)),
+    reason: result.reason,
+    score: result.score,
+    shipped: result.shipped,
+    blocked: result.blocked,
+    problems: result.problems,
+    health: result.health,
+    unresolvedSecrets: result.unresolvedSecrets,
+    unresolvedDebts: result.unresolvedDebts,
+    cards: [...result.cards].sort(),
+    schedule: game.schedule.map((entry) => entry.type),
+    timeline: result.timeline,
+  };
+}
+
+const results = [];
+for (const mission of MISSIONS) {
+  for (let index = 0; index < requestedRuns; index++) {
+    const seed = 1000 + index * 7919;
+    const result = run(mission.id, seed);
+    assert.equal(result.reason, 'victory', `${mission.id}, seed ${seed} should be winnable`);
+    assert.ok(result.shipped >= RULES.goal && result.health > 0);
+    assert.equal(result.unresolvedSecrets + result.unresolvedDebts, 0);
+    assert.ok(result.seconds >= 60 && result.seconds <= 120, `${mission.id} took ${result.seconds}s`);
+    results.push(result);
+  }
+}
+
+assert.deepEqual(run('m6', 1000), run('m6', 1000), 'same seed and actions must reproduce the result');
+const unlocked = new Set(results.flatMap((result) => result.cards));
+assert.deepEqual([...unlocked].sort(), CARDS.map((card) => card.id).sort(), 'all learning cards must be reachable');
+assert.equal(run('m1', 1000, { reject: true }).reason, 'target', 'blocking everything must miss the target');
+assert.equal(run('m4', 1000, { defenses: [] }).reason, 'health', 'unprotected build attacks must matter');
+
+console.table(MISSIONS.map((mission) => {
+  const rows = results.filter((result) => result.mission === mission.id);
+  return {
+    mission: mission.id,
+    runs: rows.length,
+    minSeconds: Math.min(...rows.map((row) => row.seconds)),
+    maxSeconds: Math.max(...rows.map((row) => row.seconds)),
+    minHealth: Math.min(...rows.map((row) => row.health)),
+    minShipped: Math.min(...rows.map((row) => row.shipped)),
+  };
+}));
+console.log(`OK: ${results.length} seeded wins, reproducible inputs, meaningful losses, ${unlocked.size}/${CARDS.length} cards.`);
